@@ -312,6 +312,7 @@ void afskSetSQL(int8_t val, bool act);
 bool getTransmit();
 void setTransmit(bool val);
 bool getReceive();
+uint32_t afskGetRxOverflowCount(void);
 void afskSetModem(uint8_t val, bool bpf,uint16_t timeSlot,uint16_t preamble,uint8_t fx25Mode);
 void setPtt(bool state);
 void IRAM_ATTR LED_Status(uint8_t red, uint8_t green, uint8_t blue);
