@@ -29,6 +29,12 @@ along with VP-Digi.  If not, see <http://www.gnu.org/licenses/>.
 //for AX.25 329 bytes is the theoretical max size assuming 2-byte Control, 1-byte PID, 256-byte info field and 8 digi address fields
 #define AX25_FRAME_MAX_SIZE (329) //single frame max length
 
+//Address fields: destination + source + up to 8 digipeaters, 7 bytes each.
+#define AX25_MAX_ADDRESS_BYTES (10 * 7)
+//Largest information field that always leaves room for the address fields plus
+//Control and PID inside AX25_FRAME_MAX_SIZE. Also the AX.25 spec limit.
+#define AX25_MAX_INFO_SIZE (256)
+
 enum Ax25RxStage
 {
 	RX_STAGE_IDLE = 0,
