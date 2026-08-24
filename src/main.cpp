@@ -3689,10 +3689,23 @@ void setup()
   esp_task_wdt_config_t twdt_config = {
     .timeout_ms = 30000, // 30 seconds
     .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,    // Bitmask of all cores
-    .trigger_panic = false,
+    // Panic on timeout so a wedged task reboots the radio instead of hanging
+    // indefinitely. With this false the watchdog could detect a stall but do
+    // nothing about it, which is why the reported failures presented as "locks
+    // up until power cycled" rather than as an occasional reboot. Panicking
+    // also produces a backtrace, which monitor_filters=esp32_exception_decoder
+    // turns into file and line numbers.
+    //
+    // Callers that block longer than the timeout must feed the watchdog: see
+    // the PTT hold loop in loop(), where a voice transmission legitimately
+    // blocks for minutes.
+    .trigger_panic = true,
   };
-esp_task_wdt_init(&twdt_config);
-printf("TWDT initialized\n");
+esp_err_t twdt_err = esp_task_wdt_init(&twdt_config);
+if (twdt_err != ESP_OK)
+  log_e("TWDT init failed: %d", twdt_err);
+else
+  log_d("TWDT initialized, %d ms timeout, panic on expiry", twdt_config.timeout_ms);
 esp_task_wdt_add(NULL);
 esp_task_wdt_status(NULL);
 StandByTick = millis() + (config.pwr_stanby_delay * 1000);
@@ -4742,6 +4755,10 @@ void loop()
     while (digitalRead(BUTTON_PTT_PIN) == LOW)
     {
       pttStat++;
+      // Feed the task watchdog: this blocks loop() for the whole duration of a
+      // voice transmission, which routinely exceeds the WDT timeout. Without
+      // this the panic handler would reset the radio mid-transmission.
+      esp_task_wdt_reset();
       delay(100);
     }
     pttStat = 0;
@@ -7411,12 +7428,28 @@ void taskAPRS(void *pvParameters)
 
 void taskAPRSPoll(void *pvParameters)
 {
+  // Subscribed lazily: this task is created before esp_task_wdt_init() runs at
+  // the end of setup(), so subscribing here at task start would fail. Watching
+  // this task matters because it owns the demodulator, so a stall here silently
+  // kills RX while loop() carries on feeding the watchdog quite happily.
+  bool wdtSubscribed = false;
+
   for (;;)
   {
     if (config.modem_type == 3)
       vTaskDelay(2 / portTICK_PERIOD_MS);
     else
       vTaskDelay(5 / portTICK_PERIOD_MS);
+
+    if (!wdtSubscribed)
+    {
+      if (esp_task_wdt_add(NULL) == ESP_OK)
+        wdtSubscribed = true;
+    }
+    else
+    {
+      esp_task_wdt_reset();
+    }
 
     // Complete a TX teardown deferred from the DAC ISR (release PTT, stop the
     // DAC timer, restart the ADC). Serviced here rather than in taskAPRS so
