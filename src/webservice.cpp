@@ -1496,7 +1496,9 @@ void handle_radio(AsyncWebServerRequest *request)
 		String html = "OK";
 		request->send(200, "text/html", html); // send to someones browser when asked
 		saveConfiguration("/default.cfg", config);
-		afskSetModem(config.modem_type,config.audio_lpf,config.tx_timeslot,config.preamble*100,config.fx25_mode);
+		// Deferred: this runs on the async web server task, and applying the
+		// change here would free the audio buffer that the DSP task is indexing.
+		afskRequestModem(config.modem_type,config.audio_lpf,config.tx_timeslot,config.preamble*100,config.fx25_mode);
 	}
 	else
 	{

@@ -611,6 +611,15 @@ enum Ax25RxStage Ax25GetRxStage(uint8_t modem)
 	return rxState[modem].rx;
 }
 
+bool Ax25IsTxActive(void)
+{
+	//Only TX_INIT_TRANSMITTING means the DAC ISR is walking txStage. TX_INIT_WAITING
+	//is a frame buffered against the quiet timer, with the DAC timer stopped, and
+	//is safe to reset around: Ax25Init() leaves the TX queue and txStage alone and
+	//recomputes txQuiet/txDelay/txTail, which is what a baudrate change needs anyway.
+	return txInitStage == TX_INIT_TRANSMITTING;
+}
+
 extern AX25Ctx AX25;
 void Ax25BitParse(uint8_t bit, uint8_t modem,uint16_t mV)
 {
@@ -1066,6 +1075,12 @@ void Ax25TransmitCheck(void)
 	 if(txInitStage == TX_INIT_OFF) //TX not initialized at all, nothing to transmit
 	 	return;
 	 if(txInitStage == TX_INIT_TRANSMITTING) //already transmitting
+	 	return;
+
+	 //A modem reconfiguration is queued and will reset this state machine, so
+	 //don't start a new transmission into it. The frame stays buffered and goes
+	 //out once the reconfiguration has been applied.
+	 if(afskModemReconfigPending())
 	 	return;
 
 	 //if(ModemIsTxTestOngoing()) //TX test is enabled, wait for now

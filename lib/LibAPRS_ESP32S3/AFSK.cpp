@@ -557,7 +557,27 @@ bool getReceive()
 }
 
 uint8_t modem_config = 0;
-void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
+
+void adc_continue_init(void);
+static void adc_continue_deinit(void);
+
+// Pending modem reconfiguration, published by afskRequestModem() from any task
+// and applied by AFSK_Poll() on the thread that owns the DSP state.
+static volatile bool modemCfgPending = false;
+static struct
+{
+  uint8_t val;
+  bool bpf;
+  uint16_t timeSlot;
+  uint16_t preamble;
+  uint8_t fx25Mode;
+} modemCfgNext;
+
+// Apply a modem configuration. NOT thread safe: it frees and reallocates
+// audio_buffer, rewrites SAMPLERATE/BLOCK_SIZE/RESAMPLE_RATIO, and resets the
+// demodulator and AX.25 state. Only call from the DSP thread (via
+// AFSK_Poll) or before the DSP thread has started.
+static void afskApplyModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
 {
   if (bpf)
     ModemConfig.flatAudioIn = 1;
@@ -611,17 +631,32 @@ void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, u
     BLOCK_SIZE = (SAMPLERATE / 50); // Must be multiple of resample ratio
     RESAMPLE_RATIO = (SAMPLERATE / 38400);
   }
-  if (audio_buffer != NULL)
+  // The ADC's hardware sample rate and DMA frame size are derived from
+  // SAMPLERATE and BLOCK_SIZE, so a running capture has to be torn down and
+  // rebuilt. Without this the driver kept sampling at the old rate after a
+  // modem change and RX stayed broken until reboot. Skipped at startup, where
+  // AdcHandle is still NULL and AFSK_init() sets the ADC up afterwards.
+  bool adcWasRunning = (AdcHandle != NULL);
+  if (adcWasRunning)
+    adc_continue_deinit();
+
+  // Publish the new buffer before the size that indexes it, and clear the size
+  // first, so a concurrent reader can never pair a stale pointer with a larger
+  // BLOCK_SIZE. AFSK_Poll() skips its work entirely while audio_buffer is NULL.
+  float *old_buffer = audio_buffer;
+  audio_buffer = NULL;
+  __asm__ __volatile__("" ::: "memory");
+  if (old_buffer != NULL)
+    free(old_buffer);
+
+  float *new_buffer = (float *)calloc(BLOCK_SIZE, sizeof(float));
+  if (new_buffer == NULL)
   {
-    free(audio_buffer);
-    audio_buffer = NULL;
+    log_e("Error allocating memory for audio buffer");
+    return; // audio_buffer stays NULL; AFSK_Poll() will no-op rather than
+            // dereference a freed pointer
   }
-  audio_buffer = (float *)calloc(BLOCK_SIZE, sizeof(float));
-  if (audio_buffer == NULL)
-  {
-    log_d("Error allocating memory for audio buffer");
-    return;
-  }
+
   log_d("Modem: %d, SampleRate: %d, BlockSize: %d", modem_config, SAMPLERATE, BLOCK_SIZE);
   ModemConfig.usePWM = 1;
   ModemInit();
@@ -630,6 +665,42 @@ void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, u
     Fx25Init();
   Ax25TimeSlot(timeSlot);
   Ax25TxDelay(preamble);
+
+  if (adcWasRunning)
+  {
+    RingBuffer_Init(&fifo); // old samples were captured at the previous rate
+    adc_continue_init();
+  }
+
+  __asm__ __volatile__("" ::: "memory");
+  audio_buffer = new_buffer; // last: makes the new configuration live
+}
+
+void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
+{
+  // Immediate apply. Only safe before the DSP thread is polling, which is the
+  // case at startup: AFSK_init() depends on SAMPLERATE and BLOCK_SIZE being
+  // set here first. Use afskRequestModem() at runtime.
+  afskApplyModem(val, bpf, timeSlot, preamble, fx25Mode);
+}
+
+bool afskModemReconfigPending(void)
+{
+  return modemCfgPending;
+}
+
+void afskRequestModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
+{
+  // Safe to call from any task. The reconfiguration itself happens in
+  // AFSK_Poll(), because it frees the buffer that the sample loop is indexing
+  // and resets the AX.25 state that the DAC ISR walks.
+  modemCfgNext.val = val;
+  modemCfgNext.bpf = bpf;
+  modemCfgNext.timeSlot = timeSlot;
+  modemCfgNext.preamble = preamble;
+  modemCfgNext.fx25Mode = fx25Mode;
+  __asm__ __volatile__("" ::: "memory");
+  modemCfgPending = true;
 }
 
 void afskSetHPF(bool val)
@@ -718,6 +789,28 @@ bool IRAM_ATTR s_conv_done_cb(adc_continuous_handle_t stAdcHandle, const adc_con
   }
   portEXIT_CRITICAL_ISR(&timerMux);
   return true;
+}
+
+// Tear down the continuous ADC so it can be rebuilt at a different sample
+// rate. Stops the conversion-done callback first, so no ISR can reference the
+// FIFO or the calibration handle afterwards.
+static void adc_continue_deinit(void)
+{
+  if (AdcHandle != NULL)
+  {
+    adc_continuous_stop(AdcHandle);
+    adc_continuous_deinit(AdcHandle);
+    AdcHandle = NULL;
+  }
+  if (AdcCaliHandle != NULL)
+  {
+#ifdef CONFIG_IDF_TARGET_ESP32
+    adc_cali_delete_scheme_line_fitting(AdcCaliHandle);
+#else
+    adc_cali_delete_scheme_curve_fitting(AdcCaliHandle);
+#endif
+    AdcCaliHandle = NULL;
+  }
 }
 
 void adc_continue_init(void)
@@ -1042,7 +1135,32 @@ void AFSK_Poll(bool SA818, bool RFPower)
 
   if (!hw_afsk_dac_isr)
   {
-    if (audio_buffer != NULL)
+    // Apply a modem change requested from another task. Done here, on the
+    // thread that owns the DSP state, and only while not transmitting: the
+    // reconfiguration frees the buffer this function indexes and resets the
+    // AX.25 state the DAC ISR walks. Returns afterwards so the next tick
+    // starts cleanly on the new buffer and sample rate.
+    // Also require that no transmission is in progress. Resetting the AX.25
+    // state mid-frame would leave the DAC ISR clocking out zeros forever and
+    // never releasing PTT. Checking !hw_afsk_dac_isr alone is not enough,
+    // because taskAPRS could start a transmission while this runs.
+    // Ax25TransmitCheck() holds off new transmissions while the request is
+    // pending, so an in-flight frame drains and this becomes true within a few
+    // ticks. Deliberately not "fully idle": a frame waiting for its time slot
+    // keeps txInitStage at TX_INIT_WAITING, and waiting for that to clear while
+    // simultaneously blocking it from starting would deadlock.
+    if (modemCfgPending && !Ax25IsTxActive())
+    {
+      modemCfgPending = false;
+      log_d("Applying deferred modem reconfiguration");
+      afskApplyModem(modemCfgNext.val, modemCfgNext.bpf, modemCfgNext.timeSlot,
+                     modemCfgNext.preamble, modemCfgNext.fx25Mode);
+      return;
+    }
+
+    // AdcCaliHandle is required by the sample loop below and is NULL if
+    // calibration failed or between teardown and rebuild.
+    if (audio_buffer != NULL && AdcCaliHandle != NULL)
     {
       //while (adcq.getCount() >= BLOCK_SIZE)
       while(RingBuffer_Size(&fifo) >= BLOCK_SIZE)

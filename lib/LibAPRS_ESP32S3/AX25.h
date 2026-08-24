@@ -179,6 +179,15 @@ void Ax25BitParse(uint8_t bit, uint8_t modem,uint16_t mV);
 uint8_t Ax25GetTxBit(void);
 
 /**
+ * @brief Check whether a transmission is actually in progress
+ * @return True only while the DAC ISR is clocking a frame out
+ * @details Callers that reset AX.25 state must wait for this to clear. A frame
+ * merely queued or waiting for its time slot does not count: that state
+ * survives Ax25Init() and the transmission proceeds afterwards.
+ */
+bool Ax25IsTxActive(void);
+
+/**
  * @brief Initialize transmission and start when possible
  */
 void Ax25TransmitBuffer(void);
