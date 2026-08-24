@@ -136,8 +136,25 @@ void ModemTransmitStart(void);
 
 /**
  * @brief Stop TX and go back to RX
+ * @warning Not interrupt safe. Call ModemTransmitStopRequest() from ISR context.
  */
 void ModemTransmitStop(void);
+
+
+/**
+ * @brief Request that TX be stopped, from interrupt context
+ * @info Silences the tone generator immediately and defers the rest of the
+ * teardown (PTT release, timer and ADC reconfiguration) to
+ * ModemTransmitService(), because those calls take locks and cannot run in an ISR.
+ */
+void ModemTransmitStopRequest(void);
+
+
+/**
+ * @brief Complete a pending deferred TX stop
+ * @attention Must be polled from task context, alongside Ax25TransmitCheck()
+ */
+void ModemTransmitService(void);
 
 
 /**

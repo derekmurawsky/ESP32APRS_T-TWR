@@ -613,7 +613,12 @@ void ModemTxTestStart(enum ModemTxTestMode type)
 }
 extern int8_t adcEn;
 extern int8_t dacEn;
-extern bool hw_afsk_dac_isr;
+extern volatile bool hw_afsk_dac_isr;
+
+// Set from the DAC timer ISR when the TX tail has been sent, consumed by
+// ModemTransmitService() in task context.
+static volatile bool txStopPending = false;
+
 void ModemTxTestStop(void)
 {
 	txTestState = TEST_DISABLED;
@@ -626,6 +631,17 @@ void ModemTxTestStop(void)
 void ModemTransmitStart(void)
 {
 	txTestState = TEST_DISABLED;
+	// A stop from the previous transmission may not have been serviced yet
+	// (it runs on taskAPRSPoll, this runs on taskAPRS). Drop it: we are about to
+	// reconfigure PTT and both timers anyway, and letting it fire afterwards
+	// would tear down the transmission we are starting here.
+	txStopPending = false;
+	// Arm the tone generator before keying up. This must not depend on any other
+	// task doing it: loop() only calls setTransmit(true) for RF_SA8x8_OpenEdit
+	// hardware, so on every other rf_type the DAC ISR would stay gated off, no
+	// audio would be produced, and the TX state machine would never reach
+	// TX_STAGE_TAIL to release PTT and restart the ADC.
+	setTransmit(true);
 	setPtt(true); // PTT on
 	AFSK_TimerEnable(false);
 	DAC_TimerEnable(true);
@@ -638,11 +654,28 @@ void ModemTransmitStart(void)
 extern bool pttOFF;
 void ModemTransmitStop(void)
 {
+	txStopPending = false;
 	setPtt(false);
 	hw_afsk_dac_isr=false;
 	DAC_TimerEnable(false);
 	AFSK_TimerEnable(true);
 	log_d("ModemTransmitStop");
+}
+
+void ModemTransmitStopRequest(void)
+{
+	// Runs in the DAC timer ISR. Clearing the gate is a plain bool store and
+	// stops audio on the next tick; everything else is deferred because
+	// setPtt() and adc_continuous_start() take locks and would fault here.
+	hw_afsk_dac_isr = false;
+	txStopPending = true;
+}
+
+void ModemTransmitService(void)
+{
+	if (!txStopPending)
+		return;
+	ModemTransmitStop();
 }
 
 /**

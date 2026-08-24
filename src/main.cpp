@@ -7418,6 +7418,14 @@ void taskAPRSPoll(void *pvParameters)
     else
       vTaskDelay(5 / portTICK_PERIOD_MS);
 
+    // Complete a TX teardown deferred from the DAC ISR (release PTT, stop the
+    // DAC timer, restart the ADC). Serviced here rather than in taskAPRS so
+    // that PTT release is not held hostage to that task's TCP writes and
+    // digipeater work, and so the ADC restart happens on the thread that owns
+    // the RX FIFO. Deliberately outside the AFSKInitAct check: a pending stop
+    // must always be honoured, or PTT would stay keyed.
+    ModemTransmitService();
+
     if (AFSKInitAct == true)
     {
       AFSK_Poll(false, LOW);

@@ -54,7 +54,7 @@ uint8_t adc_atten;
 static const adc_unit_t unit = ADC_UNIT_1;
 
 void sample_dac_isr();
-bool hw_afsk_dac_isr = false;
+volatile bool hw_afsk_dac_isr = false;
 
 static int Vref = 950;
 
@@ -283,16 +283,12 @@ void setPtt(bool state)
     // sa868.TxOn();
     // setTransmit(true);
     //}
+    // Signals loop() to run the OpenEdition-specific sequencing (sa868.TxOn()
+    // and the power level). Tone generation must not be made conditional on
+    // that, because loop() only services this for RF_SA8x8_OpenEdit hardware.
     pttON = true;
     // LED_Status(255, 0, 0);
     // rgbTimeout = millis() + 500;
-    int c = 0;
-    while (hw_afsk_dac_isr == false)
-    {
-      if (++c > 100)
-        break;
-      delay(10);
-    }
   }
   else
   {

@@ -969,7 +969,10 @@ transmitTail:
 				txByte = 0;
 				txInitStage = TX_INIT_OFF;
 				txBufferTail = txBufferHead;
-				ModemTransmitStop();
+				// This runs in the DAC timer ISR, so only request the stop.
+				// ModemTransmitStop() releases PTT and restarts the ADC, neither
+				// of which is safe to call from interrupt context.
+				ModemTransmitStopRequest();
 				return 0;
 			}
 		}

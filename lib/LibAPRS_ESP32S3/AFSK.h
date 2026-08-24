@@ -179,14 +179,14 @@ inline static uint8_t sinSample(uint16_t i)
 #define AFSK_DAC_IRQ_START()         \
     do                               \
     {                                \
-        extern bool hw_afsk_dac_isr; \
+        extern volatile bool hw_afsk_dac_isr; \
         hw_afsk_dac_isr = true;      \
         digitalWrite(LED_TX_PIN,HIGH);\
     } while (0)
 #define AFSK_DAC_IRQ_STOP()          \
     do                               \
     {                                \
-        extern bool hw_afsk_dac_isr; \
+        extern volatile bool hw_afsk_dac_isr; \
         hw_afsk_dac_isr = false;     \
         digitalWrite(LED_TX_PIN,LOW);\
     } while (0)
