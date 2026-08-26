@@ -10,20 +10,20 @@ sensor slots configured on [Sensors](sensors.md).
 | --- | --- | --- | --- | --- |
 | Enable | checkbox | on/off | off | Master enable. |
 | Station Callsign | text, ≤7 chars | uppercased automatically | `NOCALL` | |
-| Station SSID | select | 0–15 | 13 | |
-| Object Name | text, 3–9 chars | blank = disabled | blank | |
+| Station SSID | select | 0-15 | 13 | |
+| Object Name | text, 3-9 chars | blank = disabled | blank | |
 | PATH | select | one of 17 named path aliases | index 8 | |
-| Text Comment | text, ≤50 chars | blank | `WX MODE` | |
+| Text Comment | text, up to 50 chars | blank | `WX MODE` | |
 | Time Stamp | checkbox | on/off | off | |
 | Location | radio | Fix / GPS | Fix | |
-| Latitude / Longitude / Altitude | number | −90–90° / −180–180° / 0–10000 m | 13.7555 / 100.4930 / 0 | |
-| Interval | number, seconds | 0–3600 | 600 | |
+| Latitude / Longitude / Altitude | number | -90 to 90 / -180 to 180 degrees, 0-10000 m | 13.7555 / 100.4930 / 0 | |
+| Interval | number, seconds | 0-3600 | 600 | |
 | TX Channel | checkboxes | RF / Internet | `wx_2rf` on / `wx_2inet` on by default | Both directions on by default, unlike the tracker/digi/igate beacons. |
 
 ## Weather quantities
 
 23 named quantities, each with its own **Enable** switch and a **Sensor Channel**
-select (`NONE` or `SENSOR#1`–`SENSOR#10`, referring to the physical slots on
+select (`NONE` or `SENSOR#1` through `SENSOR#10`, referring to the physical slots on
 [Sensors](sensors.md)) and an averaging mode (instant reading vs. averaged):
 
 | # | Quantity |
@@ -52,7 +52,7 @@ select (`NONE` or `SENSOR#1`–`SENSOR#10`, referring to the physical slots on
 | 22 | UV |
 | 23 | Sound |
 
-None of these has a hard-coded unit on this page — the unit shown in the outgoing APRS
+None of these has a hard-coded unit on this page. The unit shown in the outgoing APRS
 weather report comes from whatever you set as the **Unit** for the sensor slot it's
 wired to on [Sensors](sensors.md). All 23 are disabled and unwired (`NONE`) by default;
 none are populated by `defaultConfig()`.

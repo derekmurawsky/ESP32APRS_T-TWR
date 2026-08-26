@@ -17,7 +17,7 @@ not just what the label says.
 
 At the time this reference was written, that scan found **316 distinct form fields**
 across 13 config-bearing pages (some field names like `Enable` or `channel` repeat
-across pages, hence 261 distinct *names* but 316 total field instances — the issue's
+across pages, hence 261 distinct *names* but 316 total field instances. The issue's
 count of ~296 fields is in the same neighborhood; small script/manual discrepancies are
 expected around templated per-slot fields, see below). If you add or rename a field in
 `webservice.cpp`, re-run the script and diff its output against the committed pages
@@ -29,7 +29,7 @@ python tools/gen_config_scaffold.py
 
 ## Reading a templated section
 
-A handful of pages don't have a fixed field list — they render the *same* group of
+A handful of pages don't have a fixed field list. They render the *same* group of
 inputs once per slot in a fixed-size array (10 physical sensors, 5 WiFi station
 profiles, 23 named weather quantities, and so on). Rather than listing near-identical
 rows 10 or 23 times, those pages document the **template once** and state how many
@@ -38,19 +38,19 @@ slots exist and how they're indexed. The underlying HTML field names are literal
 
 ## Conventions used on every page
 
-- **Position fields** (latitude/longitude/altitude), wherever they appear — igate,
-  digi, tracker, wx — share the same ranges: latitude −90 to 90°, longitude −180 to
-  180°, altitude 0–10000 m, all in decimal degrees/meters, never NMEA
+- **Position fields** (latitude/longitude/altitude), wherever they appear (igate,
+  digi, tracker, wx) share the same ranges: latitude −90 to 90°, longitude −180 to
+  180°, altitude 0-10000 m, all in decimal degrees/meters, never NMEA
   degrees-minutes format.
-- **Symbol** fields are a two-character APRS symbol table code (a *table* character —
-  `/` or `\` for the two standard tables, or an overlay character — plus a *symbol*
-  character). Every role has its own symbol; there's no shared "default icon."
+- **Symbol** fields are a two-character APRS symbol table code: a *table* character
+  (`/` or `\` for the two standard tables, or an overlay character) plus a *symbol*
+  character. Every role has its own symbol; there's no shared "default icon."
 - **Path** fields select from a fixed list of 17 named aliases rather than accepting
-  freeform text — see [Path aliases](#path-aliases) below.
+  freeform text. See [Path aliases](#path-aliases) below.
 - **Filter checkboxes** (Message, Telemetry, Status, Weather, Object, Item, Query,
   Buoy, Position, ...) select which APRS packet *types* a feature acts on, by ORing
   together `FILTER_*` bits from `include/main.h`. They appear with the same meaning on
-  the digipeater, iGate (twice — once per direction), tracker display, and OLED
+  the digipeater, iGate (twice, once per direction), tracker display, and OLED
   display pages.
 - Every page requires **HTTP basic auth** (`/system` → Web Authentication); see
   [First configuration](../getting-started/first-config.md).
@@ -62,13 +62,13 @@ slots exist and how they're indexed. The underlying HTML field names are literal
 
 | Index | Alias | Meaning |
 | --- | --- | --- |
-| 0 | `OFF` | No path — packet goes out unrouted. |
-| 1–4 | `DST-TRACE 1`–`4` | Legacy destination-SSID routing: encodes the hop count into the destination field's SSID instead of the path, for old TNCs that route this way. |
-| 5–7 | `TRACE1-1` / `TRACE2-2` / `TRACE3-3` | Full-trace generic paths — every digipeater that touches the packet inserts its own callsign (see [digipeater guide](../guides/digipeater.md)). |
+| 0 | `OFF` | No path; packet goes out unrouted. |
+| 1-4 | `DST-TRACE 1`-`4` | Legacy destination-SSID routing: encodes the hop count into the destination field's SSID instead of the path, for old TNCs that route this way. |
+| 5-7 | `TRACE1-1` / `TRACE2-2` / `TRACE3-3` | Full-trace generic paths. Every digipeater that touches the packet inserts its own callsign (see [digipeater guide](../guides/digipeater.md)). |
 | 8 | `WIDE1-1` | The standard generic path for a single-hop local area. |
 | 9 | `RFONLY` | Marks the hop consumed without digipeating; keeps a packet on RF. |
-| 10–12 | `RELAY` / `GATE` / `ECHO` | Legacy single-hop aliases. |
-| 13–16 | `UserDefine 1`–`4` | Free text, set on [System → Path aliases](system.md#path-aliases). |
+| 10-12 | `RELAY` / `GATE` / `ECHO` | Legacy single-hop aliases. |
+| 13-16 | `UserDefine 1`-`4` | Free text, set on [System → Path aliases](system.md#path-aliases). |
 
 ## Pages
 
@@ -93,9 +93,9 @@ Reading the handlers surfaced two field-level bugs, both cosmetic in scope but w
 knowing before you spend time troubleshooting them:
 
 - On `/system`, the **PATH_3** field's submit handler writes into `PATH_2`'s config
-  slot instead of its own — see [System → Path aliases](system.md#path-aliases).
+  slot instead of its own. See [System → Path aliases](system.md#path-aliases).
 - On `/mod`, the **Counter 1** form's submit handler enables/disables the **Counter 0**
-  config flag instead of its own — see [Modules → Counters](modules.md#counters).
+  config flag instead of its own. See [Modules → Counters](modules.md#counters).
 
 Neither corrupts other settings; both just mean the field you edit isn't the one that
 takes effect.

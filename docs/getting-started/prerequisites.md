@@ -9,10 +9,10 @@ an unconfigured board cannot put a plausible-looking station on the air.
 
 You are responsible for:
 
-- **Transmitting only within your licence privileges** — power, bands, modes.
+- **Transmitting only within your licence privileges**: power, bands, modes.
 - **Using your own callsign**, with an SSID that identifies the station type.
 - **Following your national and regional band plan.** The APRS frequency differs by
-  region — 144.390 MHz in North America, 144.800 MHz across most of Europe,
+  region: 144.390 MHz in North America, 144.800 MHz across most of Europe,
   145.175 MHz in Australia, 144.640 MHz in Japan. The firmware's factory default is
   **144.390 MHz**, so if you are not in North America you must change it before
   enabling transmit.
@@ -21,7 +21,7 @@ You are responsible for:
 ## An APRS-IS passcode (iGate only)
 
 If you plan to run an iGate, you need an APRS-IS passcode. It is derived from your
-callsign and issued free to licensed operators — it is an anti-accident check, not a
+callsign and issued free to licensed operators. It is an anti-accident check, not a
 security credential. Trackers and digipeaters that never touch the internet do not need
 one.
 
@@ -35,7 +35,7 @@ one.
 | 18650 Li-ion cell | Optional but recommended; the board has a holder and charger. |
 
 The SA868 module comes in VHF, UHF and 350 MHz variants. Check which one your board has
-before setting frequencies — see [Hardware](hardware.md).
+before setting frequencies. See [Hardware](hardware.md).
 
 !!! danger "Fit a band-pass filter for a permanent station"
     The T-TWR Plus emits significant harmonics. For a portable tracker this is usually
@@ -51,14 +51,14 @@ before setting frequencies — see [Hardware](hardware.md).
   do not install them separately.
 - **Git**, to clone this repository.
 
-Nothing else. There is no Arduino IDE path — the project is PlatformIO-only, and its
+Nothing else. There is no Arduino IDE path: the project is PlatformIO-only, and its
 `platformio.ini` pins an exact platform release.
 
 ## What you do not need
 
 - No soldering or board modification.
-- No external TNC — the modem is in software.
-- No GPS module — the T-TWR Plus has one on board.
+- No external TNC. The modem is in software.
+- No GPS module. The T-TWR Plus has one on board.
 
 ## Next
 

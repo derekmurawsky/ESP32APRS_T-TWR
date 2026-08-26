@@ -2,8 +2,8 @@
 
 ESP32APRS turns a **LILYGO T-TWR Plus V2.0** into a self-contained APRS station. The
 board already carries an ESP32-S3, an SA868 VHF/UHF transceiver, a GNSS receiver, an
-OLED display and a rotary encoder, so no hardware modification is required — the
-firmware supplies the modem, the protocol stack and a web configuration interface.
+OLED display and a rotary encoder, so no hardware modification is required. The
+firmware supplies the modem, the protocol stack, and a web configuration interface.
 
 !!! warning "You need an amateur radio licence"
     This firmware keys a transmitter on amateur bands. Operating it requires a valid
@@ -34,10 +34,10 @@ Documentation is being built out against
 [issue #4](https://github.com/derekmurawsky/ESP32APRS_T-TWR/issues/4). Sections appear
 in the navigation as they land:
 
-- **Getting started** — what you need, flashing the board, and reaching the web UI
-- **Guides** — end-to-end walkthroughs for tracker, digipeater and iGate
-- **Configuration reference** — every setting on every web page, with units and defaults
-- **Developer** — architecture, task model, RX/TX pipelines and build instructions
+- Getting started: what you need, flashing the board, and reaching the web UI
+- Guides: end-to-end walkthroughs for tracker, digipeater and iGate
+- Configuration reference: every setting on every web page, with units and defaults
+- Developer: architecture, task model, RX/TX pipelines and build instructions
 
 ## Building this site locally
 

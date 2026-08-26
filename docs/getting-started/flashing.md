@@ -1,6 +1,6 @@
 # Flashing the firmware
 
-The project builds with **PlatformIO** only — there is no Arduino IDE `.ino` sketch
+The project builds with **PlatformIO** only. There is no Arduino IDE `.ino` sketch
 path. `platformio.ini` pins an exact toolchain release, so PlatformIO reproduces the
 same build for everyone instead of whatever ESP32 core happens to be installed locally.
 
@@ -12,7 +12,7 @@ code ESP32APRS_T-TWR
 ```
 
 Opening the folder in VS Code with the PlatformIO extension installed triggers an
-automatic project load — watch the PlatformIO status bar at the bottom of the window
+automatic project load. Watch the PlatformIO status bar at the bottom of the window
 for "PlatformIO: Home" to appear, which means it has recognized `platformio.ini`.
 
 ## 2. Let PlatformIO fetch dependencies
@@ -44,7 +44,7 @@ pio run -e esp32s3-twrplus -t upload
 ```
 
 `upload_protocol = esptool` in `platformio.ini` means PlatformIO uses `esptool.py`
-directly — you do not need to hold a boot button; the CDC bridge on the T-TWR Plus
+directly, so you do not need to hold a boot button. The CDC bridge on the T-TWR Plus
 handles reset-to-bootloader itself.
 
 ## 5. Watch it boot
@@ -56,8 +56,8 @@ pio device monitor
 ```
 
 `monitor_filters = esp32_exception_decoder` in `platformio.ini` means any crash
-backtrace printed to the console is automatically symbolicated back to file/line — keep
-the monitor open when diagnosing a reboot.
+backtrace printed to the console is automatically symbolicated back to file/line.
+Keep the monitor open when diagnosing a reboot.
 
 On first boot with no saved configuration, the firmware writes its built-in defaults to
 LittleFS and starts. You should see the OLED display come up and log lines describing
@@ -71,4 +71,4 @@ automatically on the next build.
 
 ## Next
 
-[First configuration](first-config.md) — reach the web UI and get the station talking.
+[First configuration](first-config.md): reach the web UI and get the station talking.
