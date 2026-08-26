@@ -7,3 +7,4 @@
 # Documentation site
 site/
 .venv/
+docs/reference/_scaffold/

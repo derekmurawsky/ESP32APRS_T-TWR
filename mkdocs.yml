@@ -86,3 +86,17 @@ nav:
       - Digipeater: guides/digipeater.md
       - iGate: guides/igate.md
       - Good neighbor practices: guides/good-neighbor.md
+  - Configuration reference:
+      - Overview: reference/index.md
+      - Radio: reference/radio.md
+      - Tracker: reference/tracker.md
+      - Digipeater: reference/digipeater.md
+      - iGate: reference/igate.md
+      - Weather: reference/weather.md
+      - Telemetry: reference/telemetry.md
+      - Sensors: reference/sensors.md
+      - System: reference/system.md
+      - Wireless: reference/wireless.md
+      - Modules: reference/modules.md
+      - VPN: reference/vpn.md
+      - Operational endpoints: reference/endpoints.md
