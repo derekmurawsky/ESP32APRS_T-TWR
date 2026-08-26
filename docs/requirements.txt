@@ -1,0 +1,12 @@
+# Documentation toolchain for the ESP32APRS T-TWR Plus docs site.
+#
+#   python -m venv .venv
+#   .venv/Scripts/activate        # Windows
+#   source .venv/bin/activate     # macOS / Linux
+#   pip install -r docs/requirements.txt
+#   mkdocs serve
+#
+# Pinned so the site renders identically for everyone. Bump deliberately.
+mkdocs==1.6.1
+mkdocs-material==9.5.49
+pymdown-extensions==10.13

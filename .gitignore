@@ -3,3 +3,8 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Documentation site
+site/
+.venv/
+docs/reference/_scaffold/
