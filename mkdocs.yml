@@ -76,3 +76,13 @@ extra:
 
 nav:
   - Home: index.md
+  - Getting started:
+      - Prerequisites: getting-started/prerequisites.md
+      - Hardware: getting-started/hardware.md
+      - Flashing the firmware: getting-started/flashing.md
+      - First configuration: getting-started/first-config.md
+  - Guides:
+      - Tracker: guides/tracker.md
+      - Digipeater: guides/digipeater.md
+      - iGate: guides/igate.md
+      - Good neighbor practices: guides/good-neighbor.md
