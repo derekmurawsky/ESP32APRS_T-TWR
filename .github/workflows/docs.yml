@@ -32,9 +32,6 @@ jobs:
       - name: Install MkDocs
         run: pip install -r docs/requirements.txt
 
-      - name: Configure Pages
-        uses: actions/configure-pages@v6
-
       - name: Build site
         run: mkdocs build --strict
 
