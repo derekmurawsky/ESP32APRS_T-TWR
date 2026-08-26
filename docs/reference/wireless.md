@@ -6,47 +6,59 @@ walkthrough of joining the station to a network.
 
 ## WiFi Access Point
 
-| Field | Type | Default | Notes |
-| --- | --- | --- | --- |
-| Enable | checkbox | **on** | The board always ships reachable via its own AP. |
-| SSID | text | `ESP32APRS_TWR` | |
-| Password | text | `aprsthnetwork` | Change this. It's a well-known default shipped with every board. |
+Controls the station's own WiFi network, the one you connect to directly to reach the
+web UI before it has any other network configured.
 
-Enabling or disabling this sets or clears the `WIFI_AP_FIX` bit in `wifi_mode`, which
-is a bitmask, so AP and Client can both be on at once (the factory-default
-`WIFI_AP_STA_FIX` mode).
+| Field | What it does | Default | Internal name |
+| --- | --- | --- | --- |
+| Enable | Turns the station's own access point on or off. Disabling this without a working WiFi Client profile below can lock you out of the web UI entirely, since you'd have no way to reach it. | **on** | part of `wifi_mode` |
+| SSID | The network name broadcast by this station's access point. | `ESP32APRS_TWR` | `wifi_ap_ssid` |
+| Password | The password for this station's access point. | `aprsthnetwork` | `wifi_ap_pass` |
+
+!!! warning "Change the default AP password"
+    `aprsthnetwork` is the factory default for every board running this firmware.
+    Anyone who knows this default can join this station's AP and reach its web UI,
+    where they could see your callsign, change your RF settings, or read your
+    APRS-IS credentials if you've set up an iGate.
 
 ## WiFi Client
 
-Five independent station profiles (slots 0-4), each:
+Five independent station profiles (slots 0-4), letting this station join up to five
+different WiFi networks, trying each in order until one connects. Having the station
+join your normal home or field network, in addition to running its own AP, means you
+can reach it from your regular WiFi instead of having to switch your phone or laptop
+onto the station's isolated AP every time.
 
-| Field | Type | Notes |
-| --- | --- | --- |
-| Enable | checkbox | Only slot 0 is enabled by default. |
-| SSID | text | Slot 0 defaults to `APRSTH`. |
-| Password | text | Slot 0 defaults to `aprsthnetwork`. |
+Each slot has the same template:
 
-Plus one shared field:
+| Field | What it does | Default | Internal name |
+| --- | --- | --- | --- |
+| Enable | Turns this station profile on or off. Only slot 0 is enabled by default. | slot 0 on, slots 1-4 off | `wifi_sta[n].enable` |
+| SSID | The network name this profile tries to join. | slot 0: `APRSTH` | `wifi_sta[n].wifi_ssid` |
+| Password | The password for that network. | slot 0: `aprsthnetwork` | `wifi_sta[n].wifi_pass` |
 
-| Field | Type | Range | Default | Notes |
+Plus one field shared by all five profiles:
+
+| Field | What it does | Range | Default | Internal name |
 | --- | --- | --- | --- | --- |
-| WiFi TX Power | select | ESP-IDF `wifi_power_t` steps | 44 (about 11 dBm) | Applied via `WiFi.setTxPower()`. Lower reduces range and self-heating; there's rarely a reason to change this on a station that already has adequate WiFi range. |
-
-Enabling any client profile sets `WIFI_STA_FIX` in `wifi_mode`. The firmware tries each
-enabled profile in order and joins whichever it can reach.
+| WiFi TX Power | The station's WiFi transmit power. Lower reduces WiFi range and radio self-heating; there's rarely a reason to change this on a station that already has adequate WiFi range to reach its network. | ESP-IDF `wifi_power_t` steps | 44 (about 11 dBm) | `wifi_power` |
 
 ## Bluetooth
 
-| Field | Type | Range | Default | Notes |
-| --- | --- | --- | --- | --- |
-| BT Master | checkbox | on/off | off | |
-| Device Name | text | n/a | `ESP32APRS_TWR` | Advertised BLE name. |
-| Service UUID | text | n/a | Nordic UART-style GATT UUID | |
-| RX Characteristic UUID | text | n/a | n/a | |
-| TX Characteristic UUID | text | n/a | n/a | |
-| Mode | select | `None` / `TNC2RAW` / `KISS` | `TNC2RAW` (index 1) | Which protocol the BLE UART speaks. `KISS` is what [APRSdroid](https://na7q.com/aprsdroid-osm/) and similar apps expect for a KISS TNC connection. |
-| PIN | number | n/a | 123456 | BLE pairing PIN. |
+Presents the firmware as a Bluetooth Low Energy KISS/TNC2 endpoint, for connecting a
+phone app like [APRSdroid](https://na7q.com/aprsdroid-osm/) directly to this station
+over Bluetooth instead of (or in addition to) WiFi.
 
-The default UUIDs are GATT-compatible with APRSdroid's KISS/TNC2 BLE mode out of the
-box, so you typically don't need to change them unless you're building a custom BLE
+| Field | What it does | Range | Default | Internal name |
+| --- | --- | --- | --- | --- |
+| BT Master | Turns Bluetooth on or off. | on/off | off | `bt_master` |
+| Device Name | The name this station advertises over Bluetooth, shown when a phone or client scans for devices. | text | `ESP32APRS_TWR` | `bt_name` |
+| Service UUID | The BLE GATT service UUID a client connects to. | text | Nordic UART-style GATT UUID | `bt_uuid` |
+| RX Characteristic UUID | The BLE characteristic this station receives data on. | text | n/a | `bt_uuid_rx` |
+| TX Characteristic UUID | The BLE characteristic this station sends data on. | text | n/a | `bt_uuid_tx` |
+| Mode | Which protocol the Bluetooth connection speaks. `KISS` is what APRSdroid and similar apps expect for a KISS TNC connection; `TNC2RAW` sends human-readable TNC2-format text instead. | `None` / `TNC2RAW` / `KISS` | `TNC2RAW` | `bt_mode` |
+| PIN | The numeric PIN required to pair with this station over Bluetooth. | number | 123456 | `bt_pin` |
+
+The default UUIDs already match what APRSdroid's KISS/TNC2 BLE mode expects, so you
+typically don't need to change Service/RX/TX UUID unless you're building a custom BLE
 client against this firmware.

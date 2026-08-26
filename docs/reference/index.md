@@ -38,6 +38,10 @@ slots exist and how they're indexed. The underlying HTML field names are literal
 
 ## Conventions used on every page
 
+These five concepts show up on multiple pages with identical behavior. Rather than
+re-explain each one every time, every page that uses one links back here, and gives
+just a one-line reminder of what it means in context.
+
 - **Position fields** (latitude/longitude/altitude), wherever they appear (igate,
   digi, tracker, wx) share the same ranges: latitude −90 to 90°, longitude −180 to
   180°, altitude 0-10000 m, all in decimal degrees/meters, never NMEA
@@ -47,11 +51,11 @@ slots exist and how they're indexed. The underlying HTML field names are literal
   character. Every role has its own symbol; there's no shared "default icon."
 - **Path** fields select from a fixed list of 17 named aliases rather than accepting
   freeform text. See [Path aliases](#path-aliases) below.
-- **Filter checkboxes** (Message, Telemetry, Status, Weather, Object, Item, Query,
-  Buoy, Position, ...) select which APRS packet *types* a feature acts on, by ORing
-  together `FILTER_*` bits from `include/main.h`. They appear with the same meaning on
-  the digipeater, iGate (twice, once per direction), tracker display, and OLED
-  display pages.
+- **TX Channel** checkboxes control where a beacon actually gets sent. See
+  [TX Channel: RF and Internet](#tx-channel-rf-and-internet) below; this is the single
+  most common source of "why isn't my station showing up" confusion.
+- **Filter checkboxes** select which APRS packet *types* a role acts on. See
+  [Filter checkboxes and packet types](#filter-checkboxes-and-packet-types) below.
 - Every page requires **HTTP basic auth** (`/system` → Web Authentication); see
   [First configuration](../getting-started/first-config.md).
 - Every "Apply"/"Save Config" button writes to `/default.cfg` on LittleFS immediately;
@@ -70,6 +74,64 @@ slots exist and how they're indexed. The underlying HTML field names are literal
 | 10-12 | `RELAY` / `GATE` / `ECHO` | Legacy single-hop aliases. |
 | 13-16 | `UserDefine 1`-`4` | Free text, set on [System → Path aliases](system.md#path-aliases). |
 
+### TX Channel: RF and Internet
+
+Every beacon (tracker position, digipeater's own position, weather report, telemetry,
+and iGate's own position) has a pair of checkboxes, usually labeled **RF** and
+**Internet**, that decide where that specific beacon is sent:
+
+- **RF** transmits the beacon over the radio, the same as any other packet this
+  station sends. This is what makes the beacon visible to other stations, digipeaters,
+  and anyone listening on frequency.
+- **Internet** hands the beacon to APRS-IS (the internet backbone that feeds aprs.fi
+  and similar sites) instead of, or in addition to, sending it over RF.
+
+**Checking Internet is not enough by itself.** All outgoing packets share one
+transmit queue, and that queue only forwards the Internet-marked ones if **iGate is
+also enabled and currently connected to APRS-IS** (`/igate` → iGate Enable). If iGate
+is off, or on but not connected, a packet marked for Internet is silently dropped from
+that path: no error, no retry, it simply never reaches aprs.fi. The RF/Internet
+checkboxes on the tracker, digipeater, weather, and telemetry pages do not create
+their own connection to APRS-IS; they all ride on the one iGate maintains.
+
+In practice this means: if you want a role's position to show up on aprs.fi, you need
+*both* that role's own Internet checkbox checked *and* a working, enabled iGate on the
+same device. Checking Internet on the tracker page with iGate switched off will look
+like it worked (the setting saves fine) but nothing will ever reach the internet.
+
+### Filter checkboxes and packet types
+
+Digipeater relaying, both directions of iGate gating, and the OLED display each have a
+row of checkboxes with the same nine labels: Message, Telemetry, Status, Weather,
+Object, Item, Query, Buoy, Position. Checking one tells that feature to act on packets
+of that type; unchecking one excludes that type entirely, before any other logic
+(WIDEn-N relay rules, loop protection, and so on) runs. In plain terms, each label
+means:
+
+| Label | What kind of packet this is |
+| --- | --- |
+| Position | A station reporting where it is. The single most common packet type; most trackers send these. |
+| Weather | A weather station's readings (temperature, wind, rain, and so on), with or without a position attached. |
+| Message | A person-to-person APRS text message, or an acknowledgment of one. |
+| Object | A named, movable marker placed by another station, such as a net control marking a meeting point or an event. |
+| Item | Similar to Object, but for something that doesn't move once placed. |
+| Status | A short free-text status line a station broadcasts about itself. |
+| Query | A request from another station asking for information, such as "who's listening on this frequency." |
+| Telemetry | Numeric channel data a station is reporting, like the analog/digital channels on the [Telemetry](telemetry.md) page. |
+| Buoy | Present on every filter form as a checkbox, but currently has no effect: the code that classifies incoming packets never marks anything as this type, so checking or unchecking it changes nothing. |
+
+!!! warning "MIC-E position packets can't be re-enabled once a filter form is saved"
+    Mic-E is a compact position-report format used by default on many commercial APRS
+    radios (for example most Kenwood mobile units), and it is included in every
+    filter's factory default. But none of the four filter forms (digipeater, either
+    iGate direction, or OLED display) has a checkbox for it. Each form's Save/Apply
+    button rebuilds its entire filter from scratch using only the checkboxes present
+    on that page, so the first time you save any of these forms, Mic-E position
+    packets are silently and permanently excluded from that filter; there is currently
+    no way to check a box to bring them back. If a digipeater or iGate stops relaying
+    positions from mobile stations right after you touch its filter settings, this is
+    almost always why.
+
 ## Pages
 
 | Page | Covers |
@@ -87,10 +149,12 @@ slots exist and how they're indexed. The underlying HTML field names are literal
 | [VPN](vpn.md) | WireGuard client |
 | [Operational endpoints](endpoints.md) | Non-configuration pages: dashboard, storage, symbol picker, reset, and more |
 
-## Two bugs worth knowing about
+## Other known bugs
 
-Reading the handlers surfaced two field-level bugs, both cosmetic in scope but worth
-knowing before you spend time troubleshooting them:
+Reading the handlers surfaced two more field-level bugs, both cosmetic in scope but
+worth knowing before you spend time troubleshooting them (see
+[Filter checkboxes and packet types](#filter-checkboxes-and-packet-types) above for the
+Buoy and Mic-E gaps, which are UI coverage gaps rather than bugs):
 
 - On `/system`, the **PATH_3** field's submit handler writes into `PATH_2`'s config
   slot instead of its own. See [System → Path aliases](system.md#path-aliases).
