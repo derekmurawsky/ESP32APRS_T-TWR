@@ -54,7 +54,7 @@ uint8_t adc_atten;
 static const adc_unit_t unit = ADC_UNIT_1;
 
 void sample_dac_isr();
-bool hw_afsk_dac_isr = false;
+volatile bool hw_afsk_dac_isr = false;
 
 static int Vref = 950;
 
@@ -87,60 +87,103 @@ extern float markFreq;  // mark frequency
 extern float spaceFreq; // space freque
 extern float baudRate;  // baudrate
 
-/****************** Ring Buffer gen from DeepSeek *********************/
-#define BUFFER_SIZE 1500
+/****************** Ring Buffer *********************/
+// Single producer (ADC DMA conversion-done ISR) / single consumer (AFSK_Poll task)
+// lock-free queue. head is written only by the producer, tail only by the consumer,
+// so neither side needs a critical section. Both are free-running counters that are
+// masked at dereference, which keeps (head - tail) a valid count even across the
+// uint32_t wrap.
+//
+// Sizing: this only has to absorb scheduling jitter between the ADC ISR and
+// taskAPRSPoll, which ticks every 5 ms. The worst case is SAMPLERATE 38400 with
+// BLOCK_SIZE 768 (300 baud, V.23 and 9600 modes), where 2048 samples is 53 ms of
+// audio, roughly 10 consumer ticks of slack. A stall longer than that drops
+// samples, which costs one packet but leaves the queue coherent. Lives in
+// internal DRAM (the ISR touches it), so growing this is not free.
+#define BUFFER_SIZE 2048
+#define BUFFER_MASK (BUFFER_SIZE - 1)
+// Power of two, so the index can be masked instead of divided on every sample.
+static_assert((BUFFER_SIZE & BUFFER_MASK) == 0, "BUFFER_SIZE must be a power of two");
+// Must hold more than one full DSP block or AFSK_Poll can never assemble one.
+// 768 is the largest BLOCK_SIZE (SAMPLERATE 38400 / 50).
+static_assert(BUFFER_SIZE >= 2 * 768, "BUFFER_SIZE must hold at least two max-size blocks");
 typedef struct {
-    int16_t buffer[BUFFER_SIZE]; // Buffer to store int16_t data
-    int head;                    // Index for the next write
-    int tail;                    // Index for the next read
-    int count;                   // Number of elements in the buffer
+    int16_t buffer[BUFFER_SIZE];  // Buffer to store int16_t data
+    volatile uint32_t head;       // Total pushes. Producer writes, consumer reads.
+    volatile uint32_t tail;       // Total pops. Consumer writes, producer reads.
+    volatile uint32_t overflow;   // Dropped samples, for diagnostics. Producer only.
 } RingBuffer;
+
+// Get the number of elements in the buffer. Safe from either side.
+// always_inline keeps these out of flash so the producer stays IRAM-safe.
+static inline __attribute__((always_inline)) uint32_t RingBuffer_Size(const RingBuffer *rb) {
+    return rb->head - rb->tail; // unsigned arithmetic, correct across wrap
+}
+
+// Check if the buffer is full
+static inline __attribute__((always_inline)) bool RingBuffer_IsFull(const RingBuffer *rb) {
+    return RingBuffer_Size(rb) >= BUFFER_SIZE;
+}
+
+// Check if the buffer is empty
+static inline __attribute__((always_inline)) bool RingBuffer_IsEmpty(const RingBuffer *rb) {
+    return RingBuffer_Size(rb) == 0;
+}
 
 // Initialize the ring buffer
 void RingBuffer_Init(RingBuffer *rb) {
     rb->head = 0;
     rb->tail = 0;
-    rb->count = 0;
+    rb->overflow = 0;
 }
 
-// Check if the buffer is full
-bool RingBuffer_IsFull(const RingBuffer *rb) {
-    return rb->count == BUFFER_SIZE;
+// Discard everything queued. Writes tail, so it must only ever be called from
+// the consumer thread (AFSK_Poll). Other threads request a flush by setting
+// fifoFlushPending instead, which keeps tail single-writer.
+void RingBuffer_Flush(RingBuffer *rb) {
+    rb->tail = rb->head;
 }
 
-// Check if the buffer is empty
-bool RingBuffer_IsEmpty(const RingBuffer *rb) {
-    return rb->count == 0;
-}
+// Set by AFSK_TimerEnable() on any thread, honoured by AFSK_Poll().
+static volatile bool fifoFlushPending = false;
 
-// Add an element to the buffer (push)
-bool RingBuffer_Push(RingBuffer *rb, int16_t data) {
+// Add an element to the buffer (push). Producer side only.
+// Drops the sample when full so that head can never lap tail: an unbounded
+// count would both corrupt the audio stream and hang the drain loop.
+// IRAM_ATTR because this is called from the ADC conversion-done ISR.
+bool IRAM_ATTR RingBuffer_Push(RingBuffer *rb, int16_t data) {
     if (RingBuffer_IsFull(rb)) {
+        rb->overflow++;
         return false; // Buffer is full
     }
-    rb->buffer[rb->head] = data;
-    rb->head = (rb->head + 1) % BUFFER_SIZE; // Wrap around using modulo
-    rb->count++;
+    rb->buffer[rb->head & BUFFER_MASK] = data;
+    // Publish the sample before advancing head so the consumer never observes
+    // a slot that has not been written yet.
+    __asm__ __volatile__("" ::: "memory");
+    rb->head++;
     return true;
 }
 
-// Remove an element from the buffer (pop)
+// Remove an element from the buffer (pop). Consumer side only.
 bool RingBuffer_Pop(RingBuffer *rb, int16_t *data) {
     if (RingBuffer_IsEmpty(rb)) {
         return false; // Buffer is empty
     }
-    *data = rb->buffer[rb->tail];
-    rb->tail = (rb->tail + 1) % BUFFER_SIZE; // Wrap around using modulo
-    rb->count--;
+    *data = rb->buffer[rb->tail & BUFFER_MASK];
+    __asm__ __volatile__("" ::: "memory");
+    rb->tail++;
     return true;
 }
 
-// Get the number of elements in the buffer
-int RingBuffer_Size(const RingBuffer *rb) {
-    return rb->count;
-}
-
 RingBuffer fifo; // Declare a ring buffer
+
+// Total ADC samples dropped because the demodulator task fell behind. Non-zero
+// means RX audio has gaps. Exposed because the log_w() below is compiled out at
+// the default CORE_DEBUG_LEVEL=0.
+uint32_t afskGetRxOverflowCount(void)
+{
+    return fifo.overflow;
+}
 /******************************************************************** */
 
 void LED_init(int8_t led_tx_pin, int8_t led_rx_pin, int8_t led_strip_pin)
@@ -240,16 +283,12 @@ void setPtt(bool state)
     // sa868.TxOn();
     // setTransmit(true);
     //}
+    // Signals loop() to run the OpenEdition-specific sequencing (sa868.TxOn()
+    // and the power level). Tone generation must not be made conditional on
+    // that, because loop() only services this for RF_SA8x8_OpenEdit hardware.
     pttON = true;
     // LED_Status(255, 0, 0);
     // rgbTimeout = millis() + 500;
-    int c = 0;
-    while (hw_afsk_dac_isr == false)
-    {
-      if (++c > 100)
-        break;
-      delay(10);
-    }
   }
   else
   {
@@ -439,6 +478,17 @@ void AFSK_TimerEnable(bool sts)
     //   timerAlarmEnable(timer);
     if (AdcHandle != NULL)
     {
+      // Ask the consumer to drop the backlog captured before the ADC was
+      // stopped, which predates the TX cycle and would otherwise be fed to the
+      // demodulator as a spurious burst on the way back to RX. Deferred rather
+      // than flushed here because this runs on taskAPRS and only the consumer
+      // thread may write the tail index.
+      //
+      // The flush lands on AFSK_Poll's next entry, up to one 5 ms tick later, so
+      // it also discards a few ms of fresh post-restart audio. That is accepted:
+      // it is the instant right after our own transmission, and the alternative
+      // (flushing here) would add a second writer to the tail index.
+      fifoFlushPending = true;
       adc_continuous_start(AdcHandle);
     }
     adcEn = 0;
@@ -507,7 +557,27 @@ bool getReceive()
 }
 
 uint8_t modem_config = 0;
-void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
+
+void adc_continue_init(void);
+static void adc_continue_deinit(void);
+
+// Pending modem reconfiguration, published by afskRequestModem() from any task
+// and applied by AFSK_Poll() on the thread that owns the DSP state.
+static volatile bool modemCfgPending = false;
+static struct
+{
+  uint8_t val;
+  bool bpf;
+  uint16_t timeSlot;
+  uint16_t preamble;
+  uint8_t fx25Mode;
+} modemCfgNext;
+
+// Apply a modem configuration. NOT thread safe: it frees and reallocates
+// audio_buffer, rewrites SAMPLERATE/BLOCK_SIZE/RESAMPLE_RATIO, and resets the
+// demodulator and AX.25 state. Only call from the DSP thread (via
+// AFSK_Poll) or before the DSP thread has started.
+static void afskApplyModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
 {
   if (bpf)
     ModemConfig.flatAudioIn = 1;
@@ -561,17 +631,32 @@ void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, u
     BLOCK_SIZE = (SAMPLERATE / 50); // Must be multiple of resample ratio
     RESAMPLE_RATIO = (SAMPLERATE / 38400);
   }
-  if (audio_buffer != NULL)
+  // The ADC's hardware sample rate and DMA frame size are derived from
+  // SAMPLERATE and BLOCK_SIZE, so a running capture has to be torn down and
+  // rebuilt. Without this the driver kept sampling at the old rate after a
+  // modem change and RX stayed broken until reboot. Skipped at startup, where
+  // AdcHandle is still NULL and AFSK_init() sets the ADC up afterwards.
+  bool adcWasRunning = (AdcHandle != NULL);
+  if (adcWasRunning)
+    adc_continue_deinit();
+
+  // Publish the new buffer before the size that indexes it, and clear the size
+  // first, so a concurrent reader can never pair a stale pointer with a larger
+  // BLOCK_SIZE. AFSK_Poll() skips its work entirely while audio_buffer is NULL.
+  float *old_buffer = audio_buffer;
+  audio_buffer = NULL;
+  __asm__ __volatile__("" ::: "memory");
+  if (old_buffer != NULL)
+    free(old_buffer);
+
+  float *new_buffer = (float *)calloc(BLOCK_SIZE, sizeof(float));
+  if (new_buffer == NULL)
   {
-    free(audio_buffer);
-    audio_buffer = NULL;
+    log_e("Error allocating memory for audio buffer");
+    return; // audio_buffer stays NULL; AFSK_Poll() will no-op rather than
+            // dereference a freed pointer
   }
-  audio_buffer = (float *)calloc(BLOCK_SIZE, sizeof(float));
-  if (audio_buffer == NULL)
-  {
-    log_d("Error allocating memory for audio buffer");
-    return;
-  }
+
   log_d("Modem: %d, SampleRate: %d, BlockSize: %d", modem_config, SAMPLERATE, BLOCK_SIZE);
   ModemConfig.usePWM = 1;
   ModemInit();
@@ -580,6 +665,42 @@ void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, u
     Fx25Init();
   Ax25TimeSlot(timeSlot);
   Ax25TxDelay(preamble);
+
+  if (adcWasRunning)
+  {
+    RingBuffer_Init(&fifo); // old samples were captured at the previous rate
+    adc_continue_init();
+  }
+
+  __asm__ __volatile__("" ::: "memory");
+  audio_buffer = new_buffer; // last: makes the new configuration live
+}
+
+void afskSetModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
+{
+  // Immediate apply. Only safe before the DSP thread is polling, which is the
+  // case at startup: AFSK_init() depends on SAMPLERATE and BLOCK_SIZE being
+  // set here first. Use afskRequestModem() at runtime.
+  afskApplyModem(val, bpf, timeSlot, preamble, fx25Mode);
+}
+
+bool afskModemReconfigPending(void)
+{
+  return modemCfgPending;
+}
+
+void afskRequestModem(uint8_t val, bool bpf, uint16_t timeSlot, uint16_t preamble, uint8_t fx25Mode)
+{
+  // Safe to call from any task. The reconfiguration itself happens in
+  // AFSK_Poll(), because it frees the buffer that the sample loop is indexing
+  // and resets the AX.25 state that the DAC ISR walks.
+  modemCfgNext.val = val;
+  modemCfgNext.bpf = bpf;
+  modemCfgNext.timeSlot = timeSlot;
+  modemCfgNext.preamble = preamble;
+  modemCfgNext.fx25Mode = fx25Mode;
+  __asm__ __volatile__("" ::: "memory");
+  modemCfgPending = true;
 }
 
 void afskSetHPF(bool val)
@@ -658,24 +779,38 @@ bool IRAM_ATTR s_conv_done_cb(adc_continuous_handle_t stAdcHandle, const adc_con
       continue;
     adcPush = (int16_t)p->type2.data;
 #endif
-fifo.buffer[fifo.head] = adcPush;
-fifo.head = (fifo.head + 1) % BUFFER_SIZE; // Wrap around using modulo
-fifo.count++;
-// if (!RingBuffer_Push(&fifo, adcPush)) {
-//   //printf("Buffer is full!\n");
-//   break;
-// }
-    // if (adcq.isFull())
-    // {
-    //   adcq.flush();
-    //   break;
-    // }
-    //adcq.push(&adcPush);
+    if (!RingBuffer_Push(&fifo, adcPush))
+    {
+      // Consumer is not keeping up. Drop the rest of this frame rather than
+      // lapping the read pointer, which would corrupt in-flight audio and
+      // leave the drain loop with a count it can never work down.
+      break;
+    }
   }
-  // if (adcq.isFull())
-  //   adcq.flush();
   portEXIT_CRITICAL_ISR(&timerMux);
   return true;
+}
+
+// Tear down the continuous ADC so it can be rebuilt at a different sample
+// rate. Stops the conversion-done callback first, so no ISR can reference the
+// FIFO or the calibration handle afterwards.
+static void adc_continue_deinit(void)
+{
+  if (AdcHandle != NULL)
+  {
+    adc_continuous_stop(AdcHandle);
+    adc_continuous_deinit(AdcHandle);
+    AdcHandle = NULL;
+  }
+  if (AdcCaliHandle != NULL)
+  {
+#ifdef CONFIG_IDF_TARGET_ESP32
+    adc_cali_delete_scheme_line_fitting(AdcCaliHandle);
+#else
+    adc_cali_delete_scheme_curve_fitting(AdcCaliHandle);
+#endif
+    AdcCaliHandle = NULL;
+  }
 }
 
 void adc_continue_init(void)
@@ -957,6 +1092,9 @@ long mVsum = 0;
 int mVsumCount = 0;
 uint8_t dcd_cnt = 0;
 
+static uint32_t fifoOverflowReported = 0;
+static unsigned long fifoOverflowLogTime = 0;
+
 void AFSK_Poll(bool SA818, bool RFPower)
 {
 
@@ -964,6 +1102,24 @@ void AFSK_Poll(bool SA818, bool RFPower)
   int x = 0;
 
   int16_t adc;
+
+  // Honour a flush requested by AFSK_TimerEnable(). Done here because this is
+  // the only thread allowed to write the tail index.
+  if (fifoFlushPending)
+  {
+    RingBuffer_Flush(&fifo);
+    fifoFlushPending = false;
+  }
+
+  // Surface dropped samples. Silent drops look identical to a dead antenna,
+  // so make the "consumer could not keep up" case diagnosable.
+  uint32_t ovf = fifo.overflow;
+  if ((ovf != fifoOverflowReported) && (millis() > fifoOverflowLogTime))
+  {
+    log_w("ADC FIFO overflow: %u samples dropped (RX audio gap)", ovf - fifoOverflowReported);
+    fifoOverflowReported = ovf;
+    fifoOverflowLogTime = millis() + 1000;
+  }
 
   if (_sql_pin > -1)
   {                                                 // Set SQL pin active
@@ -979,7 +1135,32 @@ void AFSK_Poll(bool SA818, bool RFPower)
 
   if (!hw_afsk_dac_isr)
   {
-    if (audio_buffer != NULL)
+    // Apply a modem change requested from another task. Done here, on the
+    // thread that owns the DSP state, and only while not transmitting: the
+    // reconfiguration frees the buffer this function indexes and resets the
+    // AX.25 state the DAC ISR walks. Returns afterwards so the next tick
+    // starts cleanly on the new buffer and sample rate.
+    // Also require that no transmission is in progress. Resetting the AX.25
+    // state mid-frame would leave the DAC ISR clocking out zeros forever and
+    // never releasing PTT. Checking !hw_afsk_dac_isr alone is not enough,
+    // because taskAPRS could start a transmission while this runs.
+    // Ax25TransmitCheck() holds off new transmissions while the request is
+    // pending, so an in-flight frame drains and this becomes true within a few
+    // ticks. Deliberately not "fully idle": a frame waiting for its time slot
+    // keeps txInitStage at TX_INIT_WAITING, and waiting for that to clear while
+    // simultaneously blocking it from starting would deadlock.
+    if (modemCfgPending && !Ax25IsTxActive())
+    {
+      modemCfgPending = false;
+      log_d("Applying deferred modem reconfiguration");
+      afskApplyModem(modemCfgNext.val, modemCfgNext.bpf, modemCfgNext.timeSlot,
+                     modemCfgNext.preamble, modemCfgNext.fx25Mode);
+      return;
+    }
+
+    // AdcCaliHandle is required by the sample loop below and is NULL if
+    // calibration failed or between teardown and rebuild.
+    if (audio_buffer != NULL && AdcCaliHandle != NULL)
     {
       //while (adcq.getCount() >= BLOCK_SIZE)
       while(RingBuffer_Size(&fifo) >= BLOCK_SIZE)

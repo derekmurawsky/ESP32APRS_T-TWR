@@ -611,6 +611,15 @@ enum Ax25RxStage Ax25GetRxStage(uint8_t modem)
 	return rxState[modem].rx;
 }
 
+bool Ax25IsTxActive(void)
+{
+	//Only TX_INIT_TRANSMITTING means the DAC ISR is walking txStage. TX_INIT_WAITING
+	//is a frame buffered against the quiet timer, with the DAC timer stopped, and
+	//is safe to reset around: Ax25Init() leaves the TX queue and txStage alone and
+	//recomputes txQuiet/txDelay/txTail, which is what a baudrate change needs anyway.
+	return txInitStage == TX_INIT_TRANSMITTING;
+}
+
 extern AX25Ctx AX25;
 void Ax25BitParse(uint8_t bit, uint8_t modem,uint16_t mV)
 {
@@ -969,7 +978,10 @@ transmitTail:
 				txByte = 0;
 				txInitStage = TX_INIT_OFF;
 				txBufferTail = txBufferHead;
-				ModemTransmitStop();
+				// This runs in the DAC timer ISR, so only request the stop.
+				// ModemTransmitStop() releases PTT and restarts the ADC, neither
+				// of which is safe to call from interrupt context.
+				ModemTransmitStopRequest();
 				return 0;
 			}
 		}
@@ -1065,6 +1077,12 @@ void Ax25TransmitCheck(void)
 	 if(txInitStage == TX_INIT_TRANSMITTING) //already transmitting
 	 	return;
 
+	 //A modem reconfiguration is queued and will reset this state machine, so
+	 //don't start a new transmission into it. The frame stays buffered and goes
+	 //out once the reconfiguration has been applied.
+	 if(afskModemReconfigPending())
+	 	return;
+
 	 //if(ModemIsTxTestOngoing()) //TX test is enabled, wait for now
 	 //	return;
 
@@ -1139,6 +1157,9 @@ unsigned int strpos(char *txt, char chk)
     char *pch;
     unsigned int idx = 0;
     pch = strchr(txt, chk);
+    if (pch == NULL)
+        return 0; // not found. Computing (NULL - txt) is undefined behaviour,
+                  // and every caller already treats 0 as "absent".
     idx = pch - txt;
     return idx;
 }
@@ -1147,6 +1168,13 @@ void convPath(ax25header *hdr, char *txt, unsigned int size)
 {
     unsigned int i, p, j;
     char num[5];
+    // An AX.25 address is 6 callsign characters plus an SSID byte. addr is
+    // char[7], of which only the first 6 are ever serialised by hdlcFrame().
+    // Copying beyond that used to run into the adjacent ssid field and on into
+    // the following header entries, so an over-long callsign silently
+    // fabricated extra digipeater hops out of the overflow bytes.
+    const unsigned int addr_max = (unsigned int)sizeof(hdr->addr) - 1; // 6
+    unsigned int ssid_bits = 0;
     hdr->ssid = 0;
     memset(hdr->addr, 0, 7);
     memset(&num[0], 0, sizeof(num));
@@ -1154,7 +1182,7 @@ void convPath(ax25header *hdr, char *txt, unsigned int size)
     p = strpos(txt, '-');
     if (p > 0 && p < size)
     {
-        for (i = 0; i < p; i++)
+        for (i = 0; i < p && i < addr_max; i++)
         { // Get CallSign/Path
             hdr->addr[i] = txt[i];
         }
@@ -1168,17 +1196,28 @@ void convPath(ax25header *hdr, char *txt, unsigned int size)
                 break;
             if (txt[i] > 0x39)
                 break;
+            if (j >= sizeof(num) - 1) // keep num[] NUL terminated for atoi()
+                break;
             num[j++] = txt[i];
         }
+        // Do the SSID arithmetic in int and store once. hdr->ssid is a signed
+        // char, so assigning atoi() first would truncate before any range
+        // check: "CALL-141" became -115, passed a "> 15" test, and then
+        // "<<= 1" on a negative value was undefined behaviour.
         if (j > 0)
         {
-            hdr->ssid = atoi(num);
+            int ssid = atoi(num);
+            if (ssid < 0) // AX.25 SSID is 4 bits
+                ssid = 0;
+            if (ssid > 15)
+                ssid = 15;
+            ssid_bits = (unsigned int)ssid;
         }
-        hdr->ssid <<= 1;
+        ssid_bits <<= 1;
     }
     else
     {
-        for (i = 0; i < size; i++)
+        for (i = 0; i < size && i < addr_max; i++)
         { // Get CallSign/Path
             if (txt[i] == '*')
                 break;
@@ -1189,12 +1228,13 @@ void convPath(ax25header *hdr, char *txt, unsigned int size)
             hdr->addr[i] = txt[i];
         }
 
-        hdr->ssid = 0;
+        ssid_bits = 0;
     }
     p = strpos(txt, '*');
     if (p > 0 && p < size)
-        hdr->ssid |= 0x80;
-    hdr->ssid |= 0x60;
+        ssid_bits |= 0x80;
+    ssid_bits |= 0x60;
+    hdr->ssid = (char)(unsigned char)(ssid_bits & 0xFF);
 }
 
 char ax25_encode(ax25frame &frame, char *txt, int size)
@@ -1202,7 +1242,11 @@ char ax25_encode(ax25frame &frame, char *txt, int size)
     char *token, *ptr;
     int i;
     unsigned int p, p2, p3;
-    char j;
+    // int, not char. This holds a byte offset into txt: as a signed char, a
+    // comma (or colon) beyond offset 127 truncated to a negative value, and the
+    // "copy path to origin" loop below then indexed txt[] from a negative
+    // start, reading off the front of the caller's buffer.
+    int j;
     ptr = (char *)&frame;
     memset(ptr, 0, sizeof(ax25frame)); // Clear frame
     p = strpos(txt, ':');
@@ -1211,16 +1255,30 @@ char ax25_encode(ax25frame &frame, char *txt, int size)
         // printf("p{:}=%d\r\n",p);
         // Get String APRS
         memset(&frame.data, 0, sizeof(frame.data));
-        for (i = 0; i < (size - p); i++)
+        // The payload runs from the character after ':' to the end of txt, so
+        // its length is (size - p - 1). The old loop used (size - p), which
+        // both read one byte past txt and, for a caller-sized buffer such as
+        // txQueue[].Info (500 bytes), wrote well past frame.data. Clamp to the
+        // AX.25 information field limit so the encoded frame always fits in
+        // AX25_FRAME_MAX_SIZE, and keep one byte for the NUL that the
+        // serialiser relies on to find the end of the payload.
+        int info_len = size - (int)p - 1;
+        if (info_len < 0)
+            info_len = 0;
+        if (info_len > AX25_MAX_INFO_SIZE)
+            info_len = AX25_MAX_INFO_SIZE;
+        if (info_len > (int)sizeof(frame.data) - 1)
+            info_len = (int)sizeof(frame.data) - 1;
+        for (i = 0; i < info_len; i++)
             frame.data[i] = txt[p + i + 1];
         p2 = strpos(txt, '>');
         if (p2 > 0 && p2 < size)
         {
             // printf("p2{>}=%d\r\n",p2);
             convPath(&frame.header[1], &txt[0], p2); // Get callsign src
-            j = strpos(txt, ',');
-            if ((j < 1) || (j > p))
-                j = p;
+            j = (int)strpos(txt, ',');
+            if ((j < 1) || ((unsigned int)j > p))
+                j = (int)p; // no digipeater list, so the path ends at the ':'
             convPath(&frame.header[0], &txt[p2 + 1], j - p2 - 1); // Get callsign dest
                                                                   // if(j<p){
             p3 = 0;
@@ -1270,26 +1328,34 @@ char ax25_encode(ax25frame &frame, char *txt, int size)
 #define HDLC_RESET 0x7F
 #define AX25_ESC   0x1B
 
-uint8_t *ax25_putRaw(uint8_t *raw, AX25Ctx *ctx, uint8_t c)
+// Serialise one byte into outbuf if there is room. Returns the new index, or
+// -1 once the buffer is full so the caller can abort rather than overrun it.
+//
+// This deliberately does no HDLC/KISS escaping. The previous version inserted
+// an AX25_ESC before 0x7E, 0x7F and 0x1B, which was wrong on two counts: this
+// buffer is handed to Ax25WriteTxFrame() and serialised by Ax25GetTxBit(),
+// which performs its own bit stuffing and CRC, so escaping corrupts the frame;
+// and because it could emit two bytes while every caller advanced the index by
+// one, the escaped byte was immediately overwritten. That was reachable in
+// normal use: an SSID byte is built as 0x60 | (ssid << 1), so SSID-15 produces
+// exactly 0x7E (or 0x7F once the end-of-path bit is set) and the address field
+// was replaced by 0x1B on air.
+static int ax25_putRaw(uint8_t *outbuf, size_t outbuf_len, int idx, uint8_t c)
 {
-    if (c == HDLC_FLAG || c == HDLC_RESET || c == AX25_ESC)
-    {
-        *raw++ = AX25_ESC;
-    }
-    ctx->crc_out = update_crc_ccit(c, ctx->crc_out);
-    *raw++ = c;
-    return raw;
+    if (idx < 0 || (size_t)idx >= outbuf_len)
+        return -1;
+    outbuf[idx] = c;
+    return idx + 1;
 }
 
 int hdlcFrame(uint8_t *outbuf, size_t outbuf_len, AX25Ctx *ctx, ax25frame *pkg)
 {
-    int i, j, c = 0;
+    int i, j;
     int idx = 0;
     uint8_t data = 0;
-    ctx->crc_out = CRC_CCIT_INIT_VAL;
-    int raw_count = 0;
-    uint8_t info[300];
-    //info[idx++] = HDLC_FLAG;
+
+    if (outbuf == NULL || outbuf_len == 0)
+        return 0;
 
     for (i = 0; i < 10; i++)
         pkg->header[i].ssid &= 0xFE; // Clear All END Path
@@ -1314,31 +1380,36 @@ int hdlcFrame(uint8_t *outbuf, size_t outbuf_len, AX25Ctx *ctx, ax25frame *pkg)
                 data = 0x20;
             // putchar(data);
             data <<= 1;
-            ax25_putRaw(&info[idx++], ctx, data);
-            c++;
+            idx = ax25_putRaw(outbuf, outbuf_len, idx, data);
         }
-        ax25_putRaw(&info[idx++], ctx, (uint8_t)pkg->header[i].ssid);
+        idx = ax25_putRaw(outbuf, outbuf_len, idx, (uint8_t)pkg->header[i].ssid);
         if (pkg->header[i].ssid & 0x01)
             break;
     }
 
-    ax25_putRaw(&info[idx++], ctx, AX25_CTRL_UI);      // Control field - 0x03 is APRS UI-frame
-    ax25_putRaw(&info[idx++], ctx, AX25_PID_NOLAYER3); // Protocol ID - 0xF0 is no layer 3
+    idx = ax25_putRaw(outbuf, outbuf_len, idx, AX25_CTRL_UI);      // Control field - 0x03 is APRS UI-frame
+    idx = ax25_putRaw(outbuf, outbuf_len, idx, AX25_PID_NOLAYER3); // Protocol ID - 0xF0 is no layer 3
 
-    for (i = 0; i < strlen(pkg->data); i++)
+    // Bounded scan for the payload end. strlen() was unsafe here: ax25_encode()
+    // only NUL terminates when the payload is shorter than the buffer.
+    for (i = 0; i < (int)sizeof(pkg->data) && pkg->data[i] != '\0'; i++)
     {
-        ax25_putRaw(&info[idx++], ctx, (uint8_t)pkg->data[i]);
+        idx = ax25_putRaw(outbuf, outbuf_len, idx, (uint8_t)pkg->data[i]);
+    }
+
+    if (idx < 0)
+    {
+        // Ran out of room. Report failure instead of transmitting a frame that
+        // was silently cut short mid-field.
+        log_e("hdlcFrame: frame exceeds %u byte buffer, dropped", (unsigned)outbuf_len);
+        return 0;
     }
 
     //uint8_t crcl = (ctx->crc_out & 0xff) ^ 0xff;
     //uint8_t crch = (ctx->crc_out >> 8) ^ 0xff;
-    //ax25_putRaw(&info[idx++], ctx, crcl);
-    //ax25_putRaw(&info[idx++], ctx, crch);
-    //memcpy(ctx->buf, &info[1], idx - 1);
-    //ctx->frame_len = idx - 1;
-
-    //info[idx++] = HDLC_FLAG;
-    //int len = bit_stuffing(outbuf, outbuf_len, &info[0], idx);
-	memcpy(outbuf, &info[0], idx);
+    // No CRC or flags are appended here on purpose: Ax25GetTxBit() emits the
+    // preamble and flags, computes the FCS and applies bit stuffing as it
+    // clocks the frame out. The old code also maintained ctx->crc_out, which
+    // nothing ever read.
     return idx;
 }

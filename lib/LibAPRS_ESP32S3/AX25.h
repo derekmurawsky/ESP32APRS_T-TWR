@@ -29,6 +29,12 @@ along with VP-Digi.  If not, see <http://www.gnu.org/licenses/>.
 //for AX.25 329 bytes is the theoretical max size assuming 2-byte Control, 1-byte PID, 256-byte info field and 8 digi address fields
 #define AX25_FRAME_MAX_SIZE (329) //single frame max length
 
+//Address fields: destination + source + up to 8 digipeaters, 7 bytes each.
+#define AX25_MAX_ADDRESS_BYTES (10 * 7)
+//Largest information field that always leaves room for the address fields plus
+//Control and PID inside AX25_FRAME_MAX_SIZE. Also the AX.25 spec limit.
+#define AX25_MAX_INFO_SIZE (256)
+
 enum Ax25RxStage
 {
 	RX_STAGE_IDLE = 0,
@@ -171,6 +177,15 @@ void Ax25BitParse(uint8_t bit, uint8_t modem,uint16_t mV);
  * @warning Only for internal use
  */
 uint8_t Ax25GetTxBit(void);
+
+/**
+ * @brief Check whether a transmission is actually in progress
+ * @return True only while the DAC ISR is clocking a frame out
+ * @details Callers that reset AX.25 state must wait for this to clear. A frame
+ * merely queued or waiting for its time slot does not count: that state
+ * survives Ax25Init() and the transmission proceeds afterwards.
+ */
+bool Ax25IsTxActive(void);
 
 /**
  * @brief Initialize transmission and start when possible

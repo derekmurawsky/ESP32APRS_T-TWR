@@ -179,14 +179,14 @@ inline static uint8_t sinSample(uint16_t i)
 #define AFSK_DAC_IRQ_START()         \
     do                               \
     {                                \
-        extern bool hw_afsk_dac_isr; \
+        extern volatile bool hw_afsk_dac_isr; \
         hw_afsk_dac_isr = true;      \
         digitalWrite(LED_TX_PIN,HIGH);\
     } while (0)
 #define AFSK_DAC_IRQ_STOP()          \
     do                               \
     {                                \
-        extern bool hw_afsk_dac_isr; \
+        extern volatile bool hw_afsk_dac_isr; \
         hw_afsk_dac_isr = false;     \
         digitalWrite(LED_TX_PIN,LOW);\
     } while (0)
@@ -312,7 +312,21 @@ void afskSetSQL(int8_t val, bool act);
 bool getTransmit();
 void setTransmit(bool val);
 bool getReceive();
+uint32_t afskGetRxOverflowCount(void);
+// Apply a modem configuration immediately.
+// @warning Not thread safe. It reallocates the audio buffer and resets the
+// demodulator and AX.25 state, so it must only be called before the DSP thread
+// starts polling (AFSK_init() also depends on it having set the sample rate).
+// Use afskRequestModem() to change the modem at runtime.
 void afskSetModem(uint8_t val, bool bpf,uint16_t timeSlot,uint16_t preamble,uint8_t fx25Mode);
+
+// Request a modem reconfiguration from any task. The change is applied by
+// AFSK_Poll() on the thread that owns the DSP state.
+void afskRequestModem(uint8_t val, bool bpf,uint16_t timeSlot,uint16_t preamble,uint8_t fx25Mode);
+
+// True while a requested reconfiguration has not been applied yet. Used to hold
+// off new transmissions, whose state the reconfiguration would reset.
+bool afskModemReconfigPending(void);
 void setPtt(bool state);
 void IRAM_ATTR LED_Status(uint8_t red, uint8_t green, uint8_t blue);
 void LED_init(int8_t led_tx_pin, int8_t led_rx_pin, int8_t led_strip_pin);
